@@ -1,0 +1,113 @@
+# --- 1. Instalação e Carregamento de Pacotes ---
+if (!require("dplyr")) install.packages("dplyr")
+if (!require("stringr")) install.packages("stringr")
+if (!require("readr")) install.packages("readr")
+
+library(dplyr)
+library(stringr)
+library(readr)
+
+# --- 2. Configuração da Pasta de Trabalho ---
+# O R exige barras duplas (\\) ou barras normais (/) em caminhos do Windows.
+# Já ajustei o seu caminho abaixo:
+pasta_trabalho <- "C:/Users/Espedito Carvalho/Documents/Mestrado - UFRN/Projeto Mestrado/Artigo - Bibliometrico/Artigo Bibliometrico/CSV - maio-2025/CSV with Subject area"
+
+# Define o diretório de trabalho
+setwd(pasta_trabalho)
+message(paste("Pasta de trabalho definida para:", getwd()))
+
+# --- 3. Definição dos Arquivos ---
+# Certifique-se de que os nomes dos arquivos abaixo estão exatos
+file_bibliometrix <- "Bibliometrix-Export-File-FILTRADO Zotero final - Adjust Maiusculo com SC.csv"
+file_scopus_sources <- "ext_list_Dec_2025(Scopus Sources Dec.csv"
+
+# --- 4. Leitura dos Arquivos ---
+message("Lendo arquivos...")
+
+if(!file.exists(file_bibliometrix) | !file.exists(file_scopus_sources)) {
+  stop("ERRO: Um ou mais arquivos não foram encontrados na pasta especificada. Verifique os nomes.")
+}
+
+# Leitura do arquivo Bibliometrix (separador vírgula)
+df_bib <- read_csv(file_bibliometrix, show_col_types = FALSE)
+
+# Leitura do arquivo Scopus Sources (separador ponto e vírgula)
+df_sources <- read_delim(file_scopus_sources, delim = ";", show_col_types = FALSE, name_repair = "minimal")
+
+# --- 5. Função de Limpeza de ISSN ---
+clean_issn <- function(issn_vector) {
+  issn_vector <- as.character(issn_vector)
+  issn_vector <- str_remove_all(issn_vector, "[- ]") # Remove hífen e espaço
+  
+  sapply(issn_vector, function(x) {
+    if (is.na(x) || x == "NA" || x == "") return(NA)
+    # Se for apenas números, garante 8 dígitos com zero à esquerda
+    if (str_detect(x, "^[0-9]+$")) {
+      return(str_pad(x, width = 8, pad = "0"))
+    }
+    return(x)
+  })
+}
+
+# --- 6. Processamento da Base Scopus ---
+message("Mapeando áreas de conhecimento...")
+
+# Identificar colunas de Subject Area (códigos ASJC 1000 a 3600)
+all_cols <- names(df_sources)
+# Pega colunas que começam com 4 dígitos (ex: 1000 General)
+subject_cols <- all_cols[str_detect(all_cols, "^[0-9]{4}")]
+
+# Função para combinar as áreas
+combine_areas <- function(row_vals) {
+  valid_vals <- row_vals[!is.na(row_vals) & row_vals != ""]
+  if (length(valid_vals) == 0) return(NA)
+  # Remove duplicatas e junta com ponto e vírgula
+  return(paste(unique(valid_vals), collapse = "; "))
+}
+
+# Aplica a combinação
+subjects_matrix <- as.matrix(df_sources[, subject_cols])
+df_sources$Subject_Combined <- apply(subjects_matrix, 1, combine_areas)
+
+# Prepara Scopus para o cruzamento
+df_sources <- df_sources %>%
+  mutate(
+    Clean_ISSN = clean_issn(ISSN),
+    Clean_EISSN = clean_issn(EISSN)
+  )
+
+# Cria mapas de busca
+map_issn <- df_sources %>%
+  filter(!is.na(Clean_ISSN)) %>%
+  select(Clean_ISSN, Subject_Combined) %>%
+  distinct(Clean_ISSN, .keep_all = TRUE)
+
+map_eissn <- df_sources %>%
+  filter(!is.na(Clean_EISSN)) %>%
+  select(Clean_EISSN, Subject_Combined) %>%
+  rename(Clean_ISSN = Clean_EISSN) %>%
+  distinct(Clean_ISSN, .keep_all = TRUE)
+
+full_map <- bind_rows(map_issn, map_eissn) %>%
+  distinct(Clean_ISSN, .keep_all = TRUE)
+
+# --- 7. Cruzamento e Exportação ---
+message("Cruzando com arquivo Bibliometrix...")
+
+df_bib <- df_bib %>%
+  mutate(Clean_ISSN_Key = clean_issn(ISSN))
+
+df_final <- df_bib %>%
+  left_join(full_map, by = c("Clean_ISSN_Key" = "Clean_ISSN")) %>%
+  mutate(SC = Subject_Combined) %>% # Coluna SC para o Bibliometrix
+  select(-Clean_ISSN_Key, -Subject_Combined)
+
+# Salva na mesma pasta
+output_file <- "Bibliometrix_Com_Areas_R.csv"
+write_csv(df_final, output_file)
+
+message("------------------------------------------------")
+message(paste("SUCESSO! Arquivo salvo em:", file.path(pasta_trabalho, output_file)))
+message(paste("Total de registros:", nrow(df_final)))
+message(paste("Registros com área identificada (SC):", sum(!is.na(df_final$SC))))
+message("------------------------------------------------")
